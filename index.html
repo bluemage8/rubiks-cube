@@ -1,0 +1,565 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>魔方</title>
+<style>
+  *{margin:0;padding:0;box-sizing:border-box;user-select:none;-webkit-user-select:none;}
+  html,body{width:100%;height:100%;overflow:hidden;overscroll-behavior:none;
+    font-family:"PingFang SC","Microsoft YaHei","Segoe UI",sans-serif;}
+  body{background:radial-gradient(120% 90% at 50% 20%,#33456b 0%,#1d2a44 45%,#101828 100%);}
+  #app{position:fixed;inset:0;}
+  #app canvas{display:block;touch-action:none;}
+  .title{position:fixed;top:22px;left:50%;transform:translateX(-50%);color:#fff;font-size:26px;
+    font-weight:700;letter-spacing:8px;text-shadow:0 2px 12px rgba(0,0,0,.5);pointer-events:none;}
+  .hint{position:fixed;top:64px;left:50%;transform:translateX(-50%);color:rgba(255,255,255,.5);
+    font-size:13px;letter-spacing:1px;white-space:nowrap;pointer-events:none;}
+  #sizePicker{position:fixed;top:24px;left:26px;z-index:10;display:flex;
+    background:rgba(255,255,255,.08);border:1px solid rgba(255,255,255,.15);
+    border-radius:20px;overflow:hidden;backdrop-filter:blur(4px);}
+  #sizePicker button{border:none;background:transparent;color:rgba(255,255,255,.7);
+    font-size:13px;letter-spacing:1px;padding:8px 14px;cursor:pointer;
+    transition:background .2s,color .2s;font-family:inherit;}
+  #sizePicker button:hover:not(:disabled):not(.on){background:rgba(255,255,255,.1);color:#fff;}
+  #sizePicker button.on{background:linear-gradient(135deg,#5b8def,#2f5fd0);color:#fff;}
+  #sizePicker button:disabled{opacity:.5;cursor:not-allowed;}
+  .status{position:fixed;top:24px;right:26px;color:rgba(255,255,255,.85);font-size:13px;letter-spacing:2px;
+    background:rgba(255,255,255,.08);border:1px solid rgba(255,255,255,.15);
+    padding:7px 14px;border-radius:20px;pointer-events:none;}
+  .status b{font-size:16px;color:#fff;margin-left:8px;font-weight:700;}
+  .btn{position:fixed;bottom:34px;z-index:10;border:none;cursor:pointer;color:#fff;
+    font-size:16px;font-weight:600;letter-spacing:3px;padding:14px 30px;border-radius:14px;
+    box-shadow:0 6px 18px rgba(0,0,0,.4),inset 0 1px 0 rgba(255,255,255,.25);
+    transition:transform .15s ease,box-shadow .15s ease,opacity .2s;font-family:inherit;}
+  .btn:hover:not(:disabled){transform:translateY(-3px);box-shadow:0 10px 24px rgba(0,0,0,.5);}
+  .btn:active:not(:disabled){transform:translateY(0);}
+  .btn:disabled{opacity:.4;cursor:not-allowed;}
+  #btnScramble{left:34px;background:linear-gradient(135deg,#5b8def 0%,#2f5fd0 100%);}
+  #btnSolve{right:34px;background:linear-gradient(135deg,#3ecf7a 0%,#1f9e58 100%);}
+  #toast{position:fixed;top:96px;left:50%;transform:translate(-50%,-10px);z-index:20;
+    background:rgba(15,23,42,.88);color:#fff;font-size:14px;letter-spacing:1px;
+    padding:10px 20px;border-radius:10px;border:1px solid rgba(255,255,255,.18);
+    opacity:0;pointer-events:none;transition:opacity .3s,transform .3s;}
+  #toast.show{opacity:1;transform:translate(-50%,0);}
+  @media (max-width:600px){
+    .btn{padding:12px 20px;font-size:14px;bottom:24px;}
+    #btnScramble{left:16px;} #btnSolve{right:16px;}
+    .title{font-size:18px;letter-spacing:4px;top:18px;}
+    .hint{font-size:11px;top:50px;}
+    #sizePicker{top:18px;left:16px;}
+    #sizePicker button{font-size:11px;padding:6px 10px;}
+    .status{top:18px;right:16px;font-size:11px;padding:5px 10px;}
+  }
+</style>
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+  }
+}
+</script>
+<!-- Kociemba 两阶段求解库（cubejs），仅用于三阶；经典脚本，全局变量 Cube -->
+<script src="https://cdn.jsdelivr.net/npm/cubejs@1.3.2/lib/cube.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/cubejs@1.3.2/lib/solve.js"></script>
+</head>
+<body>
+<div id="app"></div>
+<div class="title" id="title">三阶魔方</div>
+<div class="hint">拖动魔方表面转动层 · 拖动空白处旋转视角 · 滚轮缩放</div>
+<div id="sizePicker">
+  <button data-n="3" class="on">3×3</button>
+  <button data-n="4">4×4</button>
+  <button data-n="5">5×5</button>
+</div>
+<div class="status">步数<b id="moves">0</b></div>
+<button id="btnScramble" class="btn">打 乱</button>
+<button id="btnSolve" class="btn">自动还原</button>
+<div id="toast"></div>
+
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
+
+/* ---------------- 基础场景 ---------------- */
+const app = document.getElementById('app');
+const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+renderer.setSize(innerWidth, innerHeight);
+app.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(42, innerWidth / innerHeight, 0.1, 100);
+camera.position.set(4.8, 4.4, 6.6);
+camera.lookAt(0, 0, 0);
+
+scene.add(new THREE.HemisphereLight(0xffffff, 0x39445c, 1.6));
+const keyLight = new THREE.DirectionalLight(0xffffff, 2.4);
+keyLight.position.set(6, 10, 8);
+scene.add(keyLight);
+const fillLight = new THREE.DirectionalLight(0xcfe0ff, 0.9);
+fillLight.position.set(-7, -5, -6);
+scene.add(fillLight);
+
+/* ---------------- 魔方常量与状态 ---------------- */
+const cubeGroup = new THREE.Group();
+scene.add(cubeGroup);
+
+const FACE_DEFS = [
+  { axis: 'x', sign:  1, color: 0xC41E3A }, // 右 红
+  { axis: 'x', sign: -1, color: 0xFF5800 }, // 左 橙
+  { axis: 'y', sign:  1, color: 0xF5F5F5 }, // 上 白
+  { axis: 'y', sign: -1, color: 0xFFD52E }, // 下 黄
+  { axis: 'z', sign:  1, color: 0x009E60 }, // 前 绿
+  { axis: 'z', sign: -1, color: 0x0051BA }  // 后 蓝
+];
+const faceMats = FACE_DEFS.map(f =>
+  new THREE.MeshStandardMaterial({ color: f.color, roughness: 0.25, metalness: 0 }));
+
+const AXES = { x: new THREE.Vector3(1,0,0), y: new THREE.Vector3(0,1,0), z: new THREE.Vector3(0,0,1) };
+
+const bodyGeo = new RoundedBoxGeometry(0.97, 0.97, 0.97, 4, 0.05);
+const bodyMat = new THREE.MeshStandardMaterial({ color: 0x141414, roughness: 0.4, metalness: 0.05 });
+
+function makeStickerGeo(size, r) {
+  const h = size / 2;
+  const sh = new THREE.Shape();
+  sh.moveTo(-h + r, -h);
+  sh.lineTo(h - r, -h);  sh.quadraticCurveTo(h, -h, h, -h + r);
+  sh.lineTo(h, h - r);   sh.quadraticCurveTo(h, h, h - r, h);
+  sh.lineTo(-h + r, h);  sh.quadraticCurveTo(-h, h, -h, h - r);
+  sh.lineTo(-h, -h + r); sh.quadraticCurveTo(-h, -h, -h + r, -h);
+  return new THREE.ShapeGeometry(sh, 6);
+}
+const stickerGeo = makeStickerGeo(0.84, 0.14);
+
+const CUBE_NAMES = { 3: '三阶魔方', 4: '四阶魔方', 5: '五阶魔方' };
+const SCRAMBLE_COUNT = { 3: 22, 4: 36, 5: 50 };
+
+let N = 3;                    // 当前阶数
+const cubies = [];            // 所有小方块
+let turn = null;              // 当前进行中的层转动 {axis, layer, cubies}
+let busy = false;             // 动画播放中，禁止操作
+let dragState = null;         // 手动拖拽状态
+const moveHistory = [];       // 已执行步骤记录（四阶/五阶回放还原用）
+let logicCube = null;         // cubejs 的 Cube 实例（仅三阶，与物理魔方严格同步）
+let solverReady = false;
+
+const $title = document.getElementById('title');
+
+/* ---------------- 搭建 N 阶魔方 ----------------
+   小方块间距 1，坐标为 i-(N-1)/2（偶数阶为半整数层）；
+   整体缩放 3/N 保持视觉尺寸一致 */
+function buildCube(n) {
+  N = n;
+  for (const c of cubies) cubeGroup.remove(c);
+  cubies.length = 0;
+  moveHistory.length = 0;
+  logicCube = null;
+  turn = null;
+  dragState = null;
+  cubeGroup.scale.setScalar(3 / n);
+  const off = (n - 1) / 2;
+  for (let i = 0; i < n; i++)
+  for (let j = 0; j < n; j++)
+  for (let k = 0; k < n; k++) {
+    const x = i - off, y = j - off, z = k - off;
+    const cubie = new THREE.Mesh(bodyGeo, bodyMat);
+    cubie.position.set(x, y, z);
+    cubie.userData.isCubie = true;
+    FACE_DEFS.forEach((f, idx) => {
+      if ({ x, y, z }[f.axis] !== f.sign * off) return; // 只在表面贴纸
+      const st = new THREE.Mesh(stickerGeo, faceMats[idx]);
+      const nv = AXES[f.axis].clone().multiplyScalar(f.sign);
+      st.position.copy(nv).multiplyScalar(0.489);
+      st.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), nv);
+      st.userData.home = nv.clone();
+      cubie.add(st);
+    });
+    cubeGroup.add(cubie);
+    cubies.push(cubie);
+  }
+  $title.textContent = CUBE_NAMES[n];
+}
+
+/* ---------------- 转层机制 ---------------- */
+const pivot = new THREE.Group();
+cubeGroup.add(pivot);
+
+function beginTurn(axis, layer) {
+  pivot.quaternion.identity();
+  pivot.updateMatrixWorld(true);
+  const list = cubies.filter(c => Math.abs(c.position[axis] - layer) < 0.25);
+  for (const c of list) pivot.attach(c);
+  turn = { axis, layer, cubies: list };
+}
+
+function setTurnAngle(theta) { // 绕正方向轴旋转 theta
+  pivot.quaternion.setFromAxisAngle(AXES[turn.axis], theta);
+}
+
+const _mat4 = new THREE.Matrix4();
+function snapQuat(q) {
+  _mat4.makeRotationFromQuaternion(q);
+  const e = _mat4.elements;
+  for (let i = 0; i < 16; i++) e[i] = Math.round(e[i]);
+  q.setFromRotationMatrix(_mat4);
+}
+
+function snapPosition(p) { // 吸附到当前阶数的合法坐标（半整数或整数）
+  const off = (N - 1) / 2;
+  p.set(Math.round(p.x + off) - off,
+        Math.round(p.y + off) - off,
+        Math.round(p.z + off) - off);
+}
+
+function endTurn() {
+  const t = turn;
+  for (const c of t.cubies) {
+    cubeGroup.attach(c);
+    snapPosition(c.position);
+    snapQuat(c.quaternion);
+  }
+  turn = null;
+}
+
+/* ---------------- 补间动画 ---------------- */
+const tweens = [];
+function tween(dur, onUpdate) {
+  return new Promise(res => tweens.push({ t0: null, dur, onUpdate, res }));
+}
+function stepTweens(now) {
+  for (let i = tweens.length - 1; i >= 0; i--) {
+    const t = tweens[i];
+    if (t.t0 === null) t.t0 = now;
+    let k = (now - t.t0) / t.dur;
+    if (k >= 1) k = 1;
+    t.onUpdate(1 - Math.pow(1 - k, 3)); // easeOutCubic
+    if (k === 1) { tweens.splice(i, 1); t.res(); }
+  }
+}
+
+/* ---------------- 世界坐标转动 <-> 标准记法（仅三阶：URFDLB + MES） ----------------
+   世界转动: 绕正方向轴(右手法则)旋转 dir 个 90°，轴上第 layer 层(-1/0/1)
+   flip = 该面"顺时针记法"是否对应 dir=+1 */
+const MOVE_INFO = {
+  x: { '-1': { letter: 'L', flip: true  }, '0': { letter: 'M', flip: true  }, '1': { letter: 'R', flip: false } },
+  y: { '-1': { letter: 'D', flip: true  }, '0': { letter: 'E', flip: true  }, '1': { letter: 'U', flip: false } },
+  z: { '-1': { letter: 'B', flip: true  }, '0': { letter: 'S', flip: false }, '1': { letter: 'F', flip: false } }
+};
+const LETTER_INFO = {
+  R: { axis: 'x', layer:  1, flip: false }, L: { axis: 'x', layer: -1, flip: true  },
+  M: { axis: 'x', layer:  0, flip: true  },
+  U: { axis: 'y', layer:  1, flip: false }, D: { axis: 'y', layer: -1, flip: true  },
+  E: { axis: 'y', layer:  0, flip: true  },
+  F: { axis: 'z', layer:  1, flip: false }, B: { axis: 'z', layer: -1, flip: true  },
+  S: { axis: 'z', layer:  0, flip: false }
+};
+
+function moveToToken(axis, layer, dir) {
+  const info = MOVE_INFO[axis][layer];
+  if (!info) return null;
+  const n = ((dir % 4) + 4) % 4;          // 归一化到 0..3 个四分之一转
+  if (n === 0) return null;
+  if (n === 2) return info.letter + '2';
+  return info.letter + ((n === 1) !== info.flip ? "'" : '');
+}
+
+function tokenToMove(tok) {
+  const m = /^([URFDLBMES])(2|')?$/.exec(tok);
+  if (!m) return null;
+  const info = LETTER_INFO[m[1]];
+  if (m[2] === '2') return { axis: info.axis, layer: info.layer, dir: 2 };
+  const k = m[2] === "'" ? -1 : 1;        // 顺时针四分之一转数
+  return { axis: info.axis, layer: info.layer, dir: (k === 1) === info.flip ? 1 : -1 };
+}
+
+function trackMove(axis, layer, dir) { // 三阶：镜像到逻辑状态供求解器使用
+  if (N !== 3 || typeof Cube === 'undefined') return;
+  if (!logicCube) logicCube = new Cube();
+  const tok = moveToToken(axis, layer, dir);
+  if (tok) logicCube.move(tok);
+}
+
+async function playMove(move, dur) {
+  beginTurn(move.axis, move.layer);
+  const total = move.dir * Math.PI / 2;
+  await tween(dur * Math.abs(move.dir), k => setTurnAngle(total * k));
+  setTurnAngle(total);
+  endTurn();
+  trackMove(move.axis, move.layer, move.dir);
+}
+
+/* ---------------- 状态辅助 ---------------- */
+const $moves = document.getElementById('moves');
+let moveCount = 0;
+function setCount(n) { moveCount = Math.max(0, n); $moves.textContent = moveCount; }
+
+const _dir = new THREE.Vector3();
+function isUniform() { // 每个面是否为纯色（允许整体旋转）
+  cubeGroup.updateMatrixWorld(true);
+  const faceHome = {};
+  for (const c of cubies)
+    for (const st of c.children) {
+      st.getWorldDirection(_dir);
+      const key = Math.round(_dir.x) + ',' + Math.round(_dir.y) + ',' + Math.round(_dir.z);
+      const home = st.userData.home;
+      const hk = home.x + ',' + home.y + ',' + home.z;
+      if (faceHome[key] === undefined) faceHome[key] = hk;
+      else if (faceHome[key] !== hk) return false;
+    }
+  return true;
+}
+
+let toastTimer = null;
+const $toast = document.getElementById('toast');
+function toast(msg) {
+  $toast.textContent = msg;
+  $toast.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => $toast.classList.remove('show'), 2200);
+}
+
+const $btnScramble = document.getElementById('btnScramble');
+const $btnSolve = document.getElementById('btnSolve');
+const sizeBtns = [...document.querySelectorAll('#sizePicker button')];
+function setBusy(b) {
+  busy = b;
+  $btnScramble.disabled = b;
+  $btnSolve.disabled = b;
+  sizeBtns.forEach(btn => { btn.disabled = b; });
+}
+const locked = () => busy || turn || dragState;
+
+/* ---------------- 手动拖拽 ---------------- */
+const raycaster = new THREE.Raycaster();
+const ndc = new THREE.Vector2();
+
+function pick(e) {
+  ndc.set((e.clientX / innerWidth) * 2 - 1, -(e.clientY / innerHeight) * 2 + 1);
+  raycaster.setFromCamera(ndc, camera);
+  const hits = raycaster.intersectObjects(cubies, true);
+  if (!hits.length) return null;
+  const h = hits[0];
+  let o = h.object;
+  while (o && !o.userData.isCubie) o = o.parent;
+  if (!o || !h.face) return null;
+  const n = h.face.normal.clone().transformDirection(h.object.matrixWorld);
+  const main = ['x', 'y', 'z'].reduce((a, b) => Math.abs(n[a]) >= Math.abs(n[b]) ? a : b);
+  const normal = new THREE.Vector3();
+  normal[main] = Math.sign(n[main]) || 1;
+  return { cubie: o, point: h.point.clone(), normal };
+}
+
+// 注意：这两个监听需先于 OrbitControls 注册，点中魔方时才能抢占鼠标
+renderer.domElement.addEventListener('pointerdown', e => {
+  if (e.button !== 0 || locked()) return;
+  const hit = pick(e);
+  if (!hit) return;
+  controls.enabled = false;
+  const plane = new THREE.Plane().setFromNormalAndCoplanarPoint(hit.normal, hit.point);
+  dragState = { hit, plane, decided: false, theta: 0 };
+  renderer.domElement.setPointerCapture(e.pointerId);
+});
+
+renderer.domElement.addEventListener('pointermove', e => {
+  const d = dragState;
+  if (!d) return;
+  ndc.set((e.clientX / innerWidth) * 2 - 1, -(e.clientY / innerHeight) * 2 + 1);
+  raycaster.setFromCamera(ndc, camera);
+  const p = new THREE.Vector3();
+  if (!raycaster.ray.intersectPlane(d.plane, p)) return;
+  const v = p.sub(d.hit.point);
+
+  if (!d.decided) {
+    if (v.length() < 0.12) return;
+    const n = d.hit.normal;
+    let best = null, bestVal = 0;
+    for (const a of ['x', 'y', 'z']) {           // 与拖拽方向最贴近的切向轴
+      if (Math.abs(n[a]) > 0.5) continue;
+      if (Math.abs(v[a]) > Math.abs(bestVal)) { best = a; bestVal = v[a]; }
+    }
+    if (!best) return;
+    const dDir = new THREE.Vector3(); dDir[best] = Math.sign(bestVal);
+    const aRaw = new THREE.Vector3().crossVectors(n, dDir); // 旋转轴（±单位轴）
+    const axis = ['x', 'y', 'z'].find(a => Math.abs(aRaw[a]) > 0.5);
+    const s = Math.sign(aRaw[axis]);
+    const layer = d.hit.cubie.position[axis];               // 层坐标（可为半整数）
+    const perp = d.hit.point.clone(); perp[axis] = 0;       // 触点到转轴的距离
+    beginTurn(axis, layer);
+    Object.assign(d, { decided: true, dDir, axis, s, r: Math.max(perp.length(), 0.8) });
+  }
+  d.theta = THREE.MathUtils.clamp(v.dot(d.dDir) / d.r, -Math.PI * 2, Math.PI * 2);
+  setTurnAngle(d.s * d.theta);
+});
+
+async function finishDrag() {
+  const d = dragState;
+  dragState = null;
+  controls.enabled = true;
+  if (!d || !d.decided) return;
+  const steps = Math.round(d.theta / (Math.PI / 2));
+  const target = steps * Math.PI / 2;
+  const from = d.theta;
+  setBusy(true);
+  try {
+    const dur = 130 + 150 * Math.min(1, Math.abs(target - from) / (Math.PI / 2));
+    await tween(dur, k => setTurnAngle(d.s * (from + (target - from) * k)));
+    setTurnAngle(d.s * target);
+    const t = turn;
+    endTurn();
+    let dir = ((d.s * steps) % 4 + 4) % 4;
+    if (dir !== 0) {
+      if (dir === 3) dir = -1;
+      trackMove(t.axis, t.layer, dir);
+      moveHistory.push({ axis: t.axis, layer: t.layer, dir });
+      setCount(moveCount + 1);
+      if (isUniform()) {
+        moveHistory.length = 0;
+        setCount(0);
+        toast('太棒了！魔方已复原');
+      }
+    }
+  } finally { setBusy(false); }
+}
+renderer.domElement.addEventListener('pointerup', finishDrag);
+renderer.domElement.addEventListener('pointercancel', finishDrag);
+
+/* ---------------- 轨道控制器（在手动监听之后创建） ---------------- */
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.enableDamping = true;
+controls.dampingFactor = 0.08;
+controls.enablePan = false;
+controls.minDistance = 5.5;
+controls.maxDistance = 16;
+controls.rotateSpeed = 0.85;
+controls.target.set(0, 0, 0);
+
+/* ---------------- 阶数切换 ---------------- */
+sizeBtns.forEach(btn => {
+  btn.addEventListener('click', () => {
+    const n = parseInt(btn.dataset.n, 10);
+    if (n === N || locked()) return;
+    buildCube(n);
+    sizeBtns.forEach(b => { b.classList.toggle('on', b === btn); });
+    toast(`已切换到${CUBE_NAMES[n]}`);
+  });
+});
+
+/* ---------------- 打乱 ---------------- */
+function randomMoves(count) {
+  const off = (N - 1) / 2;
+  const coords = Array.from({ length: N }, (_, i) => i - off);
+  const out = [];
+  let prev = null;
+  while (out.length < count) {
+    const axis = 'xyz'[Math.floor(Math.random() * 3)];
+    const layer = coords[Math.floor(Math.random() * N)];
+    if (prev && prev.axis === axis && prev.layer === layer) continue;
+    prev = { axis, layer, dir: Math.random() < 0.5 ? 1 : -1 };
+    out.push(prev);
+  }
+  return out;
+}
+
+$btnScramble.addEventListener('click', async () => {
+  if (locked()) return;
+  setBusy(true);
+  setCount(0);                       // 打乱后步数清零，重新开始计数
+  try {
+    for (const m of randomMoves(SCRAMBLE_COUNT[N])) {
+      moveHistory.push(m);
+      await playMove(m, 95);
+    }
+    toast('打乱完成，开动吧！');
+  } finally { setBusy(false); }
+});
+
+/* ---------------- 自动还原 ----------------
+   三阶：Kociemba 两阶段算法（任意状态约 20 步）
+   四阶/五阶：逆向回放全部历史步骤 */
+async function solveByKociemba() {
+  if (!logicCube || logicCube.isSolved()) {
+    moveHistory.length = 0;
+    toast('魔方已经是复原状态');
+    return;
+  }
+  if (!solverReady) {
+    toast('首次求解需构建查找表，约几秒钟…');
+    await new Promise(r => requestAnimationFrame(() => setTimeout(r, 60)));
+    Cube.initSolver();                 // 一次性预计算，约 4~5 秒
+    solverReady = true;
+  }
+  const sol = logicCube.solve();       // 返回如 "D2 B' R' ..."（相对当前中心块朝向）
+  const tokens = sol.trim() ? sol.trim().split(/\s+/).filter(Boolean) : [];
+  const moves = tokens.map(tokenToMove).filter(Boolean);
+  if (!moves.length) {
+    moveHistory.length = 0;
+    toast('魔方已经是复原状态');
+    return;
+  }
+  toast(`求解成功：${moves.length} 步`);
+  setCount(moves.length);              // 显示自动还原的步数
+  const dur = Math.max(90, Math.min(150, 5000 / moves.length));
+  for (let i = 0; i < moves.length; i++) {
+    await playMove(moves[i], dur);
+    setCount(moves.length - 1 - i);    // 随还原进度倒数剩余步数
+  }
+  moveHistory.length = 0;
+  setCount(0);
+  if (!logicCube.isSolved()) console.warn('求解结果校验未通过'); // 理论上不会发生
+  toast('自动还原完成');
+}
+
+async function solveByReplay() {
+  if (!moveHistory.length) { toast('魔方已经是复原状态'); return; }
+  const seq = moveHistory.slice().reverse()
+    .map(m => ({ axis: m.axis, layer: m.layer, dir: -m.dir }));
+  moveHistory.length = 0;
+  toast(`回放还原：共 ${seq.length} 步`);
+  setCount(seq.length);                // 显示自动还原的步数
+  const dur = Math.max(40, Math.min(140, 6000 / seq.length));
+  for (let i = 0; i < seq.length; i++) {
+    await playMove(seq[i], dur);
+    setCount(seq.length - 1 - i);      // 随还原进度倒数剩余步数
+  }
+  setCount(0);
+  toast('自动还原完成');
+}
+
+$btnSolve.addEventListener('click', async () => {
+  if (locked()) return;
+  setCount(0);                         // 点击还原：步数先清零
+  const useKociemba = N === 3 && typeof Cube !== 'undefined' && typeof Cube.initSolver === 'function';
+  setBusy(true);
+  try {
+    if (useKociemba) await solveByKociemba();
+    else await solveByReplay();
+  } catch (err) {
+    console.error(err);
+    toast('求解失败：' + (err && err.message || err));
+  } finally { setBusy(false); }
+});
+
+/* ---------------- 渲染循环 ---------------- */
+addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+renderer.domElement.addEventListener('contextmenu', e => e.preventDefault());
+
+buildCube(3);
+
+renderer.setAnimationLoop(now => {
+  stepTweens(now || 0);
+  controls.update();
+  renderer.render(scene, camera);
+});
+
+setCount(0);
+</script>
+</body>
+</html>
